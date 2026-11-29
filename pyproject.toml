@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "study-time-tracker"
+dynamic = ["version"]
+description = "Offline desktop study time tracker with PySide6, SQLite, and OS idle/lock/sleep monitoring"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+dependencies = [
+    "PySide6>=6.6.0",
+    "argon2-cffi>=23.1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pyinstaller>=6.0.0",
+    "pillow>=10.0.0",
+]
+
+[tool.setuptools.dynamic]
+version = { file = ["version.txt"] }
+
+[tool.setuptools.packages.find]
+include = ["study_tracker*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
