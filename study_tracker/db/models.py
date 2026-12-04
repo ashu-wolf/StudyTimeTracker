@@ -17,6 +17,7 @@ class User:
     last_timeout_at_utc: datetime | None
     created_at_utc: datetime
     updated_at_utc: datetime
+    recovery_hash: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

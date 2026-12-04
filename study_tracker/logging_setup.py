@@ -10,7 +10,7 @@ from pathlib import Path
 from study_tracker.config import get_default_log_path
 
 _SENSITIVE_PATTERN = re.compile(
-    r"(password|passwd|pwd|secret|notes)\s*[:=]\s*(['\"]?)(.+?)\2(?=\s|$|,|;|\))",
+    r"(password|passwd|pwd|secret|recovery_key|notes)\s*[:=]\s*(['\"]?)(.+?)\2(?=\s|$|,|;|\))",
     re.IGNORECASE,
 )
 
@@ -24,7 +24,11 @@ class SensitiveDataFilter(logging.Filter):
         if record.args:
             if isinstance(record.args, dict):
                 record.args = {
-                    k: ("[REDACTED]" if str(k).lower() in {"password", "passwd", "notes", "secret"} else v)
+                    k: (
+                        "[REDACTED]"
+                        if str(k).lower() in {"password", "passwd", "notes", "secret", "recovery_key"}
+                        else v
+                    )
                     for k, v in record.args.items()
                 }
             elif isinstance(record.args, tuple):

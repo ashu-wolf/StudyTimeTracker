@@ -12,7 +12,7 @@ Study Time Tracker records verified study sessions per user account in a local S
 
 ## Features
 
-- **User Accounts**: Argon2id password hashing, manual login/logout only, strict per-user data isolation, password change, 5-attempt failed-login temporary lockout (5 minutes), and single active user enforcement.
+- **User Accounts**: Argon2id password hashing, manual login/logout only, strict per-user data isolation, password change, offline password reset (with optional recovery key), and single active user enforcement.
 - **Study Sessions**: Prompts `"What are you studying?"` after login (pick or create a subject, optional topic/notes), Start / Pause / Resume / Stop / Switch Subject / Logout, live monotonic timer, and today's total.
 - **Immutable Session Timings**: Recorded start times, end times, and active durations cannot be altered manually. Users may edit session metadata (Subject, Topic, Notes) with an immutable audit history log.
 - **Automatic Timeout & Windows Integration**:
@@ -82,6 +82,20 @@ User data is stored locally under:
 
 ---
 
+## Resetting Your Password (Offline)
+
+Study Time Tracker stores an Argon2id password hash locally and never locks you out for entering a wrong password. If you forget your password:
+
+1. On the login screen, click **Reset Password** (or **"Forgot password? Reset it here"** below the Login button).
+2. Enter your **Username**.
+3. Enter your **Recovery Key** if you configured one (if you did not set a recovery key—for example, on an older account—leave **Recovery Key** blank).
+4. Enter and confirm your **New Password** (minimum 8 characters), then click **Reset Password**.
+5. Sign in on the **Sign In** tab using your new password.
+
+> **Tip**: To protect your account from unauthorized local resets on a shared PC, set an optional **Recovery Key** when creating an account, or add/update one anytime from **Settings & Backup → Password & Recovery Key** while signed in.
+
+---
+
 ## Development Setup & Running from Source
 
 1. Create and activate a virtual environment:
@@ -108,7 +122,7 @@ User data is stored locally under:
 ## Dependency Management
 
 - `requirements.txt`: Runtime-only dependencies (`PySide6`, `argon2-cffi`).
-- `requirements-dev.txt`: Extends `requirements.txt` with `pytest`, `pyinstaller`, and `pillow`.
+- `requirements-dev.txt`: Extends `requirements.txt` with `pytest`, `pyinstaller`, `pillow`, and `tzdata`.
 
 Keep `requirements.txt` minimal so the packaged executable stays clean and self-contained.
 

@@ -29,10 +29,12 @@ def _opt_dt(val: str | None) -> datetime | None:
 
 
 def _row_to_user(row: sqlite3.Row) -> User:
+    keys = row.keys()
     return User(
         id=row["id"],
         username=row["username"],
         password_hash=row["password_hash"],
+        recovery_hash=row["recovery_hash"] if "recovery_hash" in keys else None,
         failed_login_attempts=row["failed_login_attempts"],
         locked_until_utc=_opt_dt(row["locked_until_utc"]),
         last_timeout_reason=row["last_timeout_reason"],
@@ -122,18 +124,24 @@ class UserRepository:
     def __init__(self, db: Database) -> None:
         self._db = db
 
-    def create_user(self, username: str, password_hash: str, now_utc: datetime) -> User:
+    def create_user(
+        self,
+        username: str,
+        password_hash: str,
+        now_utc: datetime,
+        recovery_hash: str | None = None,
+    ) -> User:
         now_iso = format_utc_iso(now_utc)
         with self._db.transaction() as conn:
             cur = conn.execute(
                 """
                 INSERT INTO users (
-                    username, password_hash, failed_login_attempts,
+                    username, password_hash, recovery_hash, failed_login_attempts,
                     locked_until_utc, last_timeout_reason, last_timeout_at_utc,
                     created_at_utc, updated_at_utc
-                ) VALUES (?, ?, 0, NULL, NULL, NULL, ?, ?)
+                ) VALUES (?, ?, ?, 0, NULL, NULL, NULL, ?, ?)
                 """,
-                (username, password_hash, now_iso, now_iso),
+                (username, password_hash, recovery_hash, now_iso, now_iso),
             )
             user_id = cur.lastrowid
             conn.execute(
@@ -199,6 +207,16 @@ class UserRepository:
             conn.execute(
                 "UPDATE users SET password_hash = ?, updated_at_utc = ? WHERE id = ?",
                 (new_hash, now_iso, user_id),
+            )
+
+    def update_recovery_hash(
+        self, user_id: int, recovery_hash: str | None, now_utc: datetime
+    ) -> None:
+        now_iso = format_utc_iso(now_utc)
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE users SET recovery_hash = ?, updated_at_utc = ? WHERE id = ?",
+                (recovery_hash, now_iso, user_id),
             )
 
     def set_timeout_notice(

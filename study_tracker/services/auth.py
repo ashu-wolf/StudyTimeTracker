@@ -1,19 +1,17 @@
-"""User account registration, Argon2id authentication, lockout, and password management."""
+"""User account registration, Argon2id authentication, password reset, and account management."""
 
 from __future__ import annotations
 
 import logging
 import re
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerifyMismatchError
 
 from study_tracker.clock import Clock
 from study_tracker.config import (
-    LOGIN_LOCKOUT_SECONDS,
-    MAX_FAILED_LOGIN_ATTEMPTS,
     MAX_PASSWORD_LENGTH,
     MAX_USERNAME_LENGTH,
     MIN_PASSWORD_LENGTH,
@@ -40,18 +38,7 @@ class DuplicateUsernameError(AuthError):
 
 
 class InvalidCredentialsError(AuthError):
-    """Raised on wrong username or password."""
-
-
-class AccountLockedError(AuthError):
-    """Raised when too many failed attempts temporarily lock the account."""
-
-    def __init__(self, locked_until_utc: datetime, remaining_seconds: int) -> None:
-        self.locked_until_utc = locked_until_utc
-        self.remaining_seconds = remaining_seconds
-        super().__init__(
-            f"Account temporarily locked due to failed login attempts. Try again in {remaining_seconds}s."
-        )
+    """Raised on wrong username, password, or recovery key."""
 
 
 class ActiveUserAlreadyLoggedInError(AuthError):
@@ -71,20 +58,11 @@ class LoginResult:
 
 
 class AuthService:
-    """Manages user creation, manual login/logout, lockout, and password updates."""
+    """Manages user creation, manual login/logout, password updates, and offline password reset."""
 
-    def __init__(
-        self,
-        users: UserRepository,
-        clock: Clock,
-        *,
-        max_failed_attempts: int = MAX_FAILED_LOGIN_ATTEMPTS,
-        lockout_seconds: int = LOGIN_LOCKOUT_SECONDS,
-    ) -> None:
+    def __init__(self, users: UserRepository, clock: Clock) -> None:
         self._users = users
         self._clock = clock
-        self._max_failed_attempts = max_failed_attempts
-        self._lockout_seconds = lockout_seconds
         self._hasher = PasswordHasher()
         self._current_user: User | None = None
 
@@ -92,7 +70,13 @@ class AuthService:
     def current_user(self) -> User | None:
         return self._current_user
 
-    def register(self, username: str, password: str, confirm_password: str) -> User:
+    def register(
+        self,
+        username: str,
+        password: str,
+        confirm_password: str,
+        recovery_key: str | None = None,
+    ) -> User:
         clean_username = username.strip()
         self._validate_username(clean_username)
         self._validate_passwords(password, confirm_password)
@@ -101,8 +85,10 @@ class AuthService:
             raise DuplicateUsernameError("Username is already taken.")
 
         password_hash = self._hasher.hash(password)
+        clean_recovery = recovery_key.strip() if recovery_key else ""
+        recovery_hash = self._hasher.hash(clean_recovery) if clean_recovery else None
         now = self._clock.now_utc()
-        user = self._users.create_user(clean_username, password_hash, now)
+        user = self._users.create_user(clean_username, password_hash, now, recovery_hash=recovery_hash)
         logger.info("Registered new user id=%s username=%s", user.id, user.username)
         return user
 
@@ -118,37 +104,18 @@ class AuthService:
 
         user = self._users.get_by_username(clean_username)
         if user is None:
-            # Perform dummy hash check to avoid obvious timing leaks
             raise InvalidCredentialsError("Invalid username or password.")
 
         now = self._clock.now_utc()
-        if user.locked_until_utc is not None:
-            if now < user.locked_until_utc:
-                remaining = max(1, int((user.locked_until_utc - now).total_seconds()))
-                logger.warning("Blocked login attempt on locked user id=%s", user.id)
-                raise AccountLockedError(user.locked_until_utc, remaining)
-            # Lockout expired; reset counter before verifying
-            self._users.reset_login_failures(user.id, now)
-            user = self._users.get_by_id(user.id)
-            assert user is not None
-
         if not self._verify_password(user.password_hash, password):
-            new_failures = user.failed_login_attempts + 1
-            if new_failures >= self._max_failed_attempts:
-                locked_until = now + timedelta(seconds=self._lockout_seconds)
-                self._users.update_login_failure(user.id, new_failures, locked_until, now)
-                logger.warning("User id=%s locked until %s after %s failures", user.id, locked_until, new_failures)
-                raise AccountLockedError(locked_until, self._lockout_seconds)
-
-            self._users.update_login_failure(user.id, new_failures, None, now)
-            logger.info("Failed login attempt %s/%s for user id=%s", new_failures, self._max_failed_attempts, user.id)
+            logger.info("Failed login attempt for user id=%s", user.id)
             raise InvalidCredentialsError("Invalid username or password.")
 
-        # Rehash if Argon2 parameters changed
         if self._hasher.check_needs_rehash(user.password_hash):
             self._users.update_password_hash(user.id, self._hasher.hash(password), now)
 
-        self._users.reset_login_failures(user.id, now)
+        if user.failed_login_attempts or user.locked_until_utc is not None:
+            self._users.reset_login_failures(user.id, now)
 
         timeout_notice: TimeoutNotice | None = None
         if user.last_timeout_reason and user.last_timeout_at_utc:
@@ -203,6 +170,62 @@ class AuthService:
             assert refreshed is not None
             self._current_user = refreshed
         logger.info("Password changed for user id=%s", user_id)
+
+    def reset_password(
+        self,
+        username: str,
+        new_password: str,
+        confirm_password: str,
+        recovery_key: str | None = None,
+    ) -> User:
+        """Reset an account password offline (verifying recovery key if one is configured)."""
+        clean_username = username.strip()
+        if not clean_username:
+            raise ValidationError("Username is required.")
+
+        user = self._users.get_by_username(clean_username)
+        if user is None:
+            raise InvalidCredentialsError("User account not found.")
+
+        if user.recovery_hash is not None:
+            clean_recovery = recovery_key.strip() if recovery_key else ""
+            if not clean_recovery or not self._verify_password(user.recovery_hash, clean_recovery):
+                raise InvalidCredentialsError("Invalid recovery key.")
+
+        self._validate_passwords(new_password, confirm_password)
+        now = self._clock.now_utc()
+        new_hash = self._hasher.hash(new_password)
+        self._users.update_password_hash(user.id, new_hash, now)
+        self._users.reset_login_failures(user.id, now)
+        refreshed = self._users.get_by_id(user.id)
+        assert refreshed is not None
+        if self._current_user is not None and self._current_user.id == refreshed.id:
+            self._current_user = refreshed
+        logger.info("Password reset for user id=%s", refreshed.id)
+        return refreshed
+
+    def update_recovery_key(
+        self,
+        user_id: int,
+        current_password: str,
+        recovery_key: str | None,
+    ) -> None:
+        """Set, update, or clear an account's optional offline recovery key."""
+        user = self._users.get_by_id(user_id)
+        if user is None:
+            raise AuthError("User account not found.")
+        if not self._verify_password(user.password_hash, current_password):
+            raise InvalidCredentialsError("Current password is incorrect.")
+
+        clean_recovery = recovery_key.strip() if recovery_key else ""
+        recovery_hash = self._hasher.hash(clean_recovery) if clean_recovery else None
+        now = self._clock.now_utc()
+        self._users.update_recovery_hash(user_id, recovery_hash, now)
+        if self._current_user is not None and self._current_user.id == user_id:
+            refreshed = self._users.get_by_id(user_id)
+            assert refreshed is not None
+            self._current_user = refreshed
+        logger.info("Recovery key updated for user id=%s configured=%s", user_id, bool(recovery_hash))
 
     def _verify_password(self, stored_hash: str, plain_password: str) -> bool:
         try:

@@ -42,11 +42,17 @@ class Database:
         return self._conn
 
     def initialize(self) -> None:
-        """Apply the normalized schema DDL if tables do not yet exist."""
+        """Apply the normalized schema DDL and lightweight column migrations."""
         schema_sql = _SCHEMA_PATH.read_text(encoding="utf-8")
         with self._lock:
             self._conn.executescript(schema_sql)
             self._conn.execute("PRAGMA foreign_keys = ON;")
+            user_cols = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(users);").fetchall()
+            }
+            if "recovery_hash" not in user_cols:
+                self._conn.execute("ALTER TABLE users ADD COLUMN recovery_hash TEXT NULL;")
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:

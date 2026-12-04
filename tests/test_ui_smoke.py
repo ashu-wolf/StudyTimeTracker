@@ -44,9 +44,17 @@ def test_main_window_bootstraps_and_handles_login_timer_and_os_lock(qapp, tmp_pa
         # Initially on LoginView
         assert win._stack.currentWidget() is win._login_view
 
-        # Register and login directly through AuthService + UI refresh
+        # Verify LoginView Reset Password flow works via UI widgets
         win._auth.register("alice", "Password123!", "Password123!")
-        result = win._auth.login("alice", "Password123!")
+        win._login_view._switch_mode(2)
+        win._login_view._reset_user.setText("alice")
+        win._login_view._reset_new_pass.setText("ResetPass123!")
+        win._login_view._reset_confirm_pass.setText("ResetPass123!")
+        win._login_view._handle_reset_password()
+        assert win._login_view._stack.currentIndex() == 0
+
+        # Login with new reset password + UI refresh
+        result = win._auth.login("alice", "ResetPass123!")
         win._tracker_view.set_username(result.user.username)
         win._stack.setCurrentWidget(win._tracker_view)
 

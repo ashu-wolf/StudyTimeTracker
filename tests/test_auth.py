@@ -1,17 +1,16 @@
-"""Tests for Stage 1: Database schema, repositories, registration, login, lockout, and password change."""
+"""Tests for Stage 1: Database schema, repositories, registration, login, password reset, and password change."""
 
 from __future__ import annotations
 
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
 from study_tracker.clock import FakeClock
-from study_tracker.config import LOGIN_LOCKOUT_SECONDS, MAX_FAILED_LOGIN_ATTEMPTS
 from study_tracker.db.connection import Database
 from study_tracker.logging_setup import configure_logging
 from study_tracker.services.auth import (
-    AccountLockedError,
     ActiveUserAlreadyLoggedInError,
     AuthService,
     DuplicateUsernameError,
@@ -69,26 +68,56 @@ def test_login_logout_and_single_active_user(auth_service: AuthService) -> None:
     assert result_bob.user.username == "bob"
 
 
-def test_lockout_after_5_failed_attempts(auth_service: AuthService, fake_clock: FakeClock) -> None:
-    auth_service.register("alice", "Password123!", "Password123!")
+def test_repeated_wrong_passwords_never_lock_out(
+    auth_service: AuthService, repos, fake_clock: FakeClock
+) -> None:
+    user = auth_service.register("alice", "Password123!", "Password123!")
 
-    for _ in range(MAX_FAILED_LOGIN_ATTEMPTS - 1):
+    # Even if a legacy DB row had a lockout timestamp, login is not blocked
+    repos["users"].update_login_failure(
+        user.id,
+        failed_attempts=5,
+        locked_until_utc=fake_clock.now_utc() + timedelta(minutes=5),
+        now_utc=fake_clock.now_utc(),
+    )
+
+    for _ in range(10):
         with pytest.raises(InvalidCredentialsError):
             auth_service.login("alice", "WrongPass!")
 
-    with pytest.raises(AccountLockedError) as exc_info:
-        auth_service.login("alice", "WrongPass!")
-    assert exc_info.value.remaining_seconds == LOGIN_LOCKOUT_SECONDS
-
-    # Even the right password is rejected while locked
-    with pytest.raises(AccountLockedError):
-        auth_service.login("alice", "Password123!")
-
-    # Advance past lockout duration
-    fake_clock.advance(LOGIN_LOCKOUT_SECONDS + 1)
     result = auth_service.login("alice", "Password123!")
     assert result.user.username == "alice"
     assert result.user.failed_login_attempts == 0
+    assert result.user.locked_until_utc is None
+
+
+def test_password_reset_without_and_with_recovery_key(auth_service: AuthService) -> None:
+    # Account without recovery key (like existing accounts)
+    auth_service.register("alice", "OldPassword123!", "OldPassword123!")
+
+    with pytest.raises(InvalidCredentialsError):
+        auth_service.reset_password("unknown", "NewPassword123!", "NewPassword123!")
+
+    with pytest.raises(ValidationError):
+        auth_service.reset_password("alice", "NewPassword123!", "Mismatch123!")
+
+    auth_service.reset_password("alice", "ResetPass123!", "ResetPass123!")
+    with pytest.raises(InvalidCredentialsError):
+        auth_service.login("alice", "OldPassword123!")
+    res = auth_service.login("alice", "ResetPass123!")
+    assert res.user.username == "alice"
+
+    # Set a recovery key while logged in, then require it on reset
+    auth_service.update_recovery_key(res.user.id, "ResetPass123!", "MySecretKey")
+    auth_service.logout()
+
+    with pytest.raises(InvalidCredentialsError):
+        auth_service.reset_password("alice", "AnotherPass123!", "AnotherPass123!", recovery_key=None)
+    with pytest.raises(InvalidCredentialsError):
+        auth_service.reset_password("alice", "AnotherPass123!", "AnotherPass123!", recovery_key="WrongKey")
+
+    auth_service.reset_password("alice", "AnotherPass123!", "AnotherPass123!", recovery_key="MySecretKey")
+    assert auth_service.login("alice", "AnotherPass123!").user.username == "alice"
 
 
 def test_change_password_and_timeout_notice(auth_service: AuthService, fake_clock: FakeClock) -> None:
@@ -132,10 +161,11 @@ def test_user_data_isolation_and_foreign_keys(db: Database, auth_service: AuthSe
 def test_logging_redacts_passwords_and_notes(tmp_path: Path) -> None:
     log_path = tmp_path / "app.log"
     logger = configure_logging(log_path)
-    logger.info("Attempt login password=MySecretPassword notes='Private study note'")
+    logger.info("Attempt login password=MySecretPassword recovery_key=SecretKey notes='Private study note'")
     for h in logger.handlers:
         h.flush()
     contents = log_path.read_text(encoding="utf-8")
     assert "MySecretPassword" not in contents
+    assert "SecretKey" not in contents
     assert "Private study note" not in contents
     assert "[REDACTED]" in contents

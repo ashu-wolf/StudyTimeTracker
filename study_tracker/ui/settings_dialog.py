@@ -95,8 +95,8 @@ class SettingsDialog(QDialog):
         prefs_form.addRow("Monthly Study Goal", self._monthly_goal_hours)
         layout.addWidget(prefs_group)
 
-        # Change Password
-        pw_group = QGroupBox("Change Password")
+        # Change Password & Recovery Key
+        pw_group = QGroupBox("Password & Recovery Key")
         pw_form = QFormLayout(pw_group)
         self._cur_pw = QLineEdit()
         self._cur_pw.setEchoMode(QLineEdit.EchoMode.Password)
@@ -106,10 +106,19 @@ class SettingsDialog(QDialog):
         self._confirm_pw.setEchoMode(QLineEdit.EchoMode.Password)
         pw_btn = QPushButton("Update Password")
         pw_btn.clicked.connect(self._change_password)
+
+        self._recovery_key = QLineEdit()
+        self._recovery_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self._recovery_key.setPlaceholderText("Leave blank to clear recovery key")
+        rec_btn = QPushButton("Save Recovery Key")
+        rec_btn.clicked.connect(self._update_recovery_key)
+
         pw_form.addRow("Current Password", self._cur_pw)
         pw_form.addRow("New Password", self._new_pw)
         pw_form.addRow("Confirm New Password", self._confirm_pw)
         pw_form.addRow("", pw_btn)
+        pw_form.addRow("Recovery Key", self._recovery_key)
+        pw_form.addRow("", rec_btn)
         layout.addWidget(pw_group)
 
         # Backup & Restore
@@ -157,6 +166,23 @@ class SettingsDialog(QDialog):
         self._new_pw.clear()
         self._confirm_pw.clear()
         QMessageBox.information(self, "Success", "Your password has been updated.")
+
+    def _update_recovery_key(self) -> None:
+        try:
+            self._auth.update_recovery_key(
+                self._user_id,
+                self._cur_pw.text(),
+                self._recovery_key.text() or None,
+            )
+        except AuthError as exc:
+            QMessageBox.warning(self, "Recovery Key Update Failed", str(exc))
+            return
+
+        has_key = bool(self._recovery_key.text().strip())
+        self._cur_pw.clear()
+        self._recovery_key.clear()
+        msg = "Recovery key saved." if has_key else "Recovery key cleared."
+        QMessageBox.information(self, "Success", msg)
 
     def _backup_db(self) -> None:
         path, _ = QFileDialog.getSaveFileName(
