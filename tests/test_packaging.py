@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from scripts.build import build_version_info_text
@@ -11,10 +13,12 @@ from study_tracker.config import parse_windows_version_tuple, read_app_version, 
 
 
 def test_version_reads_from_version_txt() -> None:
+    expected = Path("version.txt").read_text(encoding="utf-8").strip()
     version = read_app_version()
-    assert version == "1.0"
-    assert __version__ == version
-    assert parse_windows_version_tuple(version) == (1, 0, 0, 0)
+    assert expected != ""
+    assert version == expected
+    assert __version__ == expected
+    assert parse_windows_version_tuple("1.0") == (1, 0, 0, 0)
     assert parse_windows_version_tuple("v2.3.4") == (2, 3, 4, 0)
 
 
@@ -32,6 +36,7 @@ def test_build_version_info_contains_central_version() -> None:
 
 
 def test_verify_tag_matches_version_txt() -> None:
-    assert verify_tag_matches_version("v1.0") == "1.0"
+    expected = read_app_version()
+    assert verify_tag_matches_version(f"v{expected}") == expected
     with pytest.raises(ValueError):
         verify_tag_matches_version("v9.9.9")
